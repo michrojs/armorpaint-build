@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 1
 
       - name: Compile ArmorPaint
-        shell: bash
+        shell: pwsh
         working-directory: armorpaint/paint
         run: ../base/make --compile
 
