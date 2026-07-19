@@ -1,0 +1,158 @@
+name: Build ArmorPaint Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Download official ArmorPaint source
+        uses: actions/checkout@v7
+        with:
+          repository: armory3d/armorpaint
+          ref: main
+          path: armorpaint
+          fetch-depth: 1
+
+      - name: Compile ArmorPaint
+        shell: bash
+        working-directory: armorpaint/paint
+        run: ../base/make --compile
+
+      - name: Prepare portable Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $repo = Join-Path $env:GITHUB_WORKSPACE "armorpaint"
+          $build = Join-Path $repo "paint\build"
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist\ArmorPaint"
+
+          if (-not (Test-Path $build)) {
+            throw "Build directory was not created: $build"
+          }
+
+          $allExe = @(
+            Get-ChildItem `
+              -Path $build `
+              -Recurse `
+              -File `
+              -Filter "ArmorPaint.exe"
+          )
+
+          $exe = $allExe |
+            Where-Object { $_.FullName -match "\\Release\\" } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            $exe = $allExe | Select-Object -First 1
+          }
+
+          if (-not $exe) {
+            Write-Host "Contents of build directory:"
+            Get-ChildItem -Path $build -Recurse |
+              Select-Object FullName
+
+            throw "ArmorPaint.exe was not found"
+          }
+
+          New-Item `
+            -ItemType Directory `
+            -Force `
+            -Path $dist |
+            Out-Null
+
+          # Copy executable and neighboring runtime files.
+          Copy-Item `
+            -Path (Join-Path $exe.Directory.FullName "*") `
+            -Destination $dist `
+            -Recurse `
+            -Force
+
+          # Locate and copy ArmorPaint resources.
+          $data = Get-ChildItem `
+            -Path $build `
+            -Recurse `
+            -Directory `
+            -Filter "data" |
+            Sort-Object { $_.FullName.Length } |
+            Select-Object -First 1
+
+          if (-not $data) {
+            Write-Host "Contents of build directory:"
+            Get-ChildItem -Path $build -Recurse |
+              Select-Object FullName
+
+            throw "ArmorPaint data directory was not found"
+          }
+
+          $dataDest = Join-Path $dist "data"
+
+          New-Item `
+            -ItemType Directory `
+            -Force `
+            -Path $dataDest |
+            Out-Null
+
+          Copy-Item `
+            -Path (Join-Path $data.FullName "*") `
+            -Destination $dataDest `
+            -Recurse `
+            -Force
+
+          # Copy any runtime DLL files found in the build.
+          Get-ChildItem `
+            -Path $build `
+            -Recurse `
+            -File `
+            -Filter "*.dll" |
+            ForEach-Object {
+              Copy-Item `
+                -Path $_.FullName `
+                -Destination $dist `
+                -Force
+            }
+
+          # Create a convenient launcher.
+          @(
+            '@echo off'
+            'cd /d "%~dp0"'
+            'ArmorPaint.exe'
+          ) | Set-Content `
+                -Path (Join-Path $dist "Run ArmorPaint.bat") `
+                -Encoding ASCII
+
+          # Record the source commit and executable checksum.
+          $commit = (git -C $repo rev-parse HEAD).Trim()
+          $hash = (
+            Get-FileHash `
+              -Path (Join-Path $dist "ArmorPaint.exe") `
+              -Algorithm SHA256
+          ).Hash
+
+          @(
+            "Source: armory3d/armorpaint"
+            "Commit: $commit"
+            "Built UTC: $([DateTime]::UtcNow.ToString('u'))"
+            "ArmorPaint.exe SHA256: $hash"
+          ) | Set-Content `
+                -Path (Join-Path $dist "BUILD_INFO.txt") `
+                -Encoding UTF8
+
+          Write-Host "Portable build contents:"
+          Get-ChildItem -Path $dist -Recurse |
+            Select-Object FullName, Length
+
+      - name: Upload ArmorPaint
+        uses: actions/upload-artifact@v7
+        with:
+          name: ArmorPaint-Windows
+          path: dist/ArmorPaint
+          if-no-files-found: error
+          retention-days: 7
